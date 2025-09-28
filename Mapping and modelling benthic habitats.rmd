@@ -1,0 +1,441 @@
+---
+title: "Mapping and modelling benthic habitats"
+author: "Ruby Fox"
+date: "2025-09-25"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+Load the necessary packages
+
+## Step 1: Bind the habitat data (from animal-borne video) with the movement data 
+
+```{r}
+
+#READ IN THE DEAD-RECKONED MOVEMENT DATA FILE (SHOULD HAVE LATITUDE/LONGITUDE COLUMNS AND A DATETIME COLUMN)
+
+setwd("D:/")
+gps<-read.csv("movementdata.csv",header=TRUE)
+
+#FORMAT THE DATETIME COLUMN
+
+gps$DateTime <- as.POSIXct(gps$DateTime, format = '%Y-%m-%d %H:%M:%S')
+
+#READ IN THE HABITAT DATA FILE (SHOULD HAVE A HABITAT AND DATETIME COLUMN)
+
+setwd("D:/")
+habitat<-read.csv("habitatdata.csv",header=TRUE)
+
+#FORMAT THE START AND END DATETIMES OF THE HABITAT PERIODS
+
+str(habitat)
+habitat$start <- as.POSIXct(habitat$start, format = '%Y-%m-%d %H:%M:%S')
+habitat$end <- as.POSIXct(habitat$end, format = '%Y-%m-%d %H:%M:%S')
+
+#SUBSET THE START AND END COLUMNS WITH THE CORRESPONDING HABITAT TYPES
+
+start<-habitat[c("DateTime","habitat")]
+end<-habitat[c("DateTime","habitat2")]
+
+#CREATE ID COULMNS FOR BOTH THESE NEW DATAFRAMES FOR MERGING LATER
+
+start$id<-0
+start$id<-"s"
+end$id2<-0
+end$id2<-"e"
+
+#CHECK THAT THE STRUCTURE OF THE DATAFRAMES IS CORRECT
+
+str(habitat)
+str(start)
+str(end)
+
+#MERGE THE STARTS WITH THE MOVEMENT DATA BY THE 'DateTime' COLUMN
+
+bh1<-merge(gps,start,by="DateTime",all=TRUE)
+
+#CHECK THAT THEY MERGED CORRECTLY
+
+table(start)
+table(bh1)
+
+#MERGE THAT DATAFRAME WITH THE ENDS
+
+bh2<-merge(bh1,end,by="DateTime",all=TRUE)
+
+#CHECK THAT THEY MERGED CORRECTLY
+
+table(bh1)
+table(bh2)
+
+#FILL THE CORRECT HABITATS FOR THE STARTS AND ENDS
+
+bh3<-bh2 %>%
+mutate(Habitat = ifelse(is.na(habitat), habitat2, habitat))
+
+#FILL THE CORRECT IDENTIFICATIONS FOR THE STARTS AND ENDS
+
+bh3$id <- ifelse(is.na(bh3$id), bh3$id2, bh3$id)
+
+#CHECK THAT THE HABITATS AND IDENTIFICATIONS MATCH CORRECTLY
+
+table(bh3$habitat)
+table(bh3$habitat2)
+table(bh3$id)
+table(bh3$id)
+
+#CREATE A LOOP TO MAKE AN INDEX COLUMN FOR EACH HABITAT PERIOD
+
+bh3$index<-0
+start_indices <- which(bh3$id == 's')
+end_indices <- which(bh3$id == 'e')
+for (i in 1:length(start_indices)) {
+start_idx <- start_indices[i]
+end_idx <- end_indices[end_indices > start_idx][1]
+if (!is.na(end_idx)) {
+bh3$index[start_idx:end_idx] <- 1
+}
+}
+
+#CREATE A LOOP TO FILL IN THE CORRECT HABITAT
+
+for (i in 2:nrow(bh3)) {
+if (is.na(bh$Habitat[i])) {
+bh3$Habitat[i] <- bh3$Habitat[i - 1]
+}
+}
+
+#REMOVE ANY UNECESSARY COLUMNS, E.G.:
+
+bh3$index<-NULL
+
+#SAVE THE GEOREFERENCED TIME MATCHED HABITAT DATAFRAME
+
+setwd("D:/")
+write.table(bh3,"georeferenced_habitat_data.csv",sep=",",col.names = TRUE,row.names = FALSE)
+
+#CREATE A SIMPLE PLOT TO VISUALISE THE LOCATIONS OF THE DIFFERENT BENTHIC HABITATS ON THE FORAGING PATHS
+
+dev.new()
+plot(gps$Longitude,gps$Latitude,pch=10,cex=0.2,col="black",type="l")
+
+#SUSBET THE DIFFERENT HABITAT TYPES
+
+sand<-subset(bh3,Habitat=="bare sand")
+malgae<-subset(bh3,Habitat=="macroalgae meadow")
+sponges<-subset(bh3,Habitat=="sponges sand")
+invertb<-subset(bh3,Habitat=="invertebrate boulder")
+malgaer<-subset(bh3,Habitat=="macroalgae reef")
+invertr<-subset(bh3,Habitat=="invertebrate reef")
+
+#PLOT THE DIFFERENT BENTHIC HABITATS ON TOP OF THE DEAD-RECKONED MOVEMENT DATA
+
+points(sand$Longitude,sand$Latitude,pch=19,cex=0.5,col="yellow")
+points(malgae$Longitude,malgae$Latitude,pch=19,cex=0.5,col="darkblue")
+points(sponges$Longitude,sponges$Latitude,pch=19,cex=0.5,col="magenta")
+points(invertb$Longitude,invertb$Latitude,pch=19,cex=0.5,col="purple")
+points(malgaer$Longitude,malgaer$Latitude,pch=19,cex=0.5,col="orange")
+points(invertr$Longitude,invertr$Latitude,pch=19,cex=0.5,col="red")
+```
+
+## Step 2: Calculate the percent cover of different benthic habitats on the foraging paths
+
+You can also embed plots, for example:
+
+```{r}
+
+#FIRST CREATE A NEW OBJECT FOR THE GEOREFERENCED TIME MATCHED HABITAT DATAFRAME
+
+b<-bh3
+
+#MANUALLY CREATE A FUNCTION FOR THE HAVERSINE FORMULA (TO CALCULATE GEOGRAPHICAL DISTANCES)
+
+haversine <- function(lat1, lon1, lat2, lon2) {
+radius <- 6371
+lat1 <- b$Latitude[i] * pi/180
+lon1 <- b$Longitude[i] * pi/180
+lat2 <- b$Latitude[i+1] * pi/180
+lon2 <- b$Longitude[i+1] * pi/180
+dlat <- lat2 - lat1
+dlon <- lon2 - lon1
+a <- sin(dlat/2)^2 + cos(lat1) * cos(lat2) * sin(dlon/2)^2
+c <- 2 * atan2(sqrt(a), sqrt(1-a))
+distance <- radius * c
+return(distance)
+}
+
+#CREATE AN EMPTY VECTOR TO STORE THE DISTANCES
+
+distances <- numeric(0)
+
+#CALCULATE THE DISTANCES BETWEEN SUCCESSIVE ROWS
+
+for (i in 2:nrow(b)) {
+distance_km <- haversine(b$Latitiude[i-1], b$Longitude[i-1], b$Latitiude[i], b$Longitude[i])
+distances <- c(distances, distance_km)
+}
+
+#PRINT THESE DISTANCES
+
+print(distances)
+
+#CONVERT THESE DISTANCES TO A DATAFRAME OBJECT
+
+distan<-as.data.frame(distances)
+
+#BIND THESE DISTANCES WITH THE GEOREFERENCED TIME MATCHED HABITAT DATAFRAME
+#(THESE SHOULD HAVE THE SAME NUMBER OF ROWS)
+
+dd<-cbind(b,distan)
+
+#CALCULATE THE TOTAL DISTANCES FOR EACH HABITAT TYPE THAT IS CATEGORISED
+
+habitatdistances <- dd %>%
+group_by(Habitat) %>%
+summarize(distances = sum(distan))
+```
+
+## Step 3: Bind the georeferenced time matched habitat data with the environmental data 
+
+```{r}
+#FIRST READ IN THE GEOREFERENCED TIME MATCHED HABITAT DATA
+
+setwd("D:/")
+bh3<-read.csv("georeferenced_habitat_data.csv",header=TRUE)
+
+#READ IN THE OCEANOGRAPHIC/ENVIRONMENTAL DATA
+#(HERE SEA SUFACE TEMPERATURE (SST) IS USED AS AN EXAMPLE, REPEAT THE BELOW PROCESSES FOR ANY OTHER OCEANOGRAPHIC/ENVIRONMENTAL VARIABLES)
+
+nc_file_path <- "D:/sst.nc"
+sst<- raster(nc_file_path)
+
+#CREATE A PLOT TO ENSURE THAT THE SST DATA HAS DOWNLOADED CORRECTLY
+
+dev.new()
+plot(sst)
+
+#DEFINE THE SPATIAL EXTENT OF THE STUDY AREA
+#(HERE SEAL BAY, KANGAROO ISLAND IN SOUTH AUSTRALIA IS USED AS AN EXAMPLE)
+
+lon_min <- 137.00
+lon_max <- 137.50
+lat_min <- -36.80
+lat_max <- -35.98
+ext <- extent(lon_min, lon_max, lat_min, lat_max)
+sbsst <- crop(sst, ext)
+
+#CONVERT THE SST RASTER TO A DATAFRAME OBJECT
+
+r_df <- as.data.frame(rasterToPoints(sbsst))
+
+#CONVERT THE LATITUDE/LONGITUDES TO THE SPATIAL POINTS FORMAT
+
+coordinates(r_df)<- ~ Longitude+Latitude
+
+#CALCULATE A VARIOGRAM FOR THE SST DATA
+
+vario<-variogram(analysed.sea.surface.temperature~1, data= r_df)
+
+#CREATE A PLOT TO VISUALISE THIS VARIOGRAM
+
+dev.new()
+plot(vario)
+
+#FIT THE VARIOGRAM TO THE SST DATA (SEE THE 'gstat' PACKAGE VIGNETTE FOR MORE DETAILS ON THE MODEL SPECIIFCATIONS)
+
+lfit <- fit.variogram(vario, model=vgm(psill=0.006,model="Sph",range=0.2, nugget=0.01),fit.method = 1)
+
+#PLOT THE FITTED VARIOGRAM
+
+dev.new()
+plot(lfit,cutoff=0.3)
+
+#KRIGE THE SST DATA TO THE PRESENCE DATA
+
+kriged<-krige(analysed.sea.surface.temperature ~ 1, r_df, bh3, model=lfit)
+
+#CONVERT THE KRIGED OBJECT TO A DATAFRAME
+
+krdf<-as.data.frame(kriged)
+
+#BIND THE KRIGED SST DATA WITH THE PRESENCE DATA, BY THE CORRESPONDING LATITUDES/LONGITUDES
+
+presences<-merge(bh3,krdf,by=c("Longitude","Latitude"),all=TRUE)
+
+#(REPEAT THE ABOVE STEPS FOR THE ABSENCES, AND OTHER OCEANOGRAPHIC/ENVIRONMENTAL VARIABLES)
+```
+
+## Step 4: Random Forest modelling of benthic habitats 
+
+```{r}
+
+#READ IN THE PRESENCE/ABSENCE DATAFRAME
+#(THIS SHOULD HAVE THE GEOREFERENCED BENTHIC HABITATS, INTERPLOATED WITH THE PRESENCE/ABSENCE ENVIRONMENTAL DATA, AS ABOVE)
+
+setwd("D:/")
+sb<-read.csv("sb_benthichabitats_pa.csv",header=TRUE)
+
+#FIRST CREATE AN ID COLUMN FOR EACH BENTHIC HABITAT
+
+sbdf <- sb %>%
+mutate(habitatid = case_when(
+Habitat == "bare sand" ~ 1,
+Habitat == "invertebrate boulder" ~ 2,
+Habitat == "invertebrate reef" ~ 3,
+Habitat == "macroalgae reef" ~ 4,
+Habitat == "macroalgae meadow" ~ 5,
+Habitat == "sponges sand" ~ 6,
+))
+
+#ENSURE THAT THE HABITAT ID IS CODED AS A FACTOR (THIS IS NEEDED FOR RANDOM FOREST MODELLING)
+
+sbdf$habitatid<-as.factor(sbdf$habitatid)
+
+#CHECK THE STRUCTURE OF THE DATAFRAME
+
+str(sbdf)
+
+#SUBSET THE PRESENCES AND ABSENCES
+
+sbp<-subset(sbdf,pa==1)
+sba<-subset(sbdf,pa==0)
+
+#CREATE A TRAINING DATAFRAME (2/3 OF THE PRESENCE DATA) AND A TEST DATAFRAME (1/3 OF THE PRESENCE DATA)
+
+set.seed(123)
+split <- sample.split(sbp$habitatid, SplitRatio = 0.67)
+train <- subset(sbp, split == TRUE)
+test<- subset(sbp, split == FALSE)
+
+#FIND THE OPTIMAL 'mtry' VALUE
+
+x<-train[c("SST","CHLA","Bathy","Distcoast","Distslope")]
+y<-train$habitatid
+dev.new()
+tuneRF(x, y, mtryStart=2, ntreeTry = 300, stepFactor = 1, improve = 0.01,trace=TRUE)
+
+#RUN A RANDOM FOREST MODEL ON THE TRAINING AND TEST DATAFRAMES
+#(SEE 'randomForest' PACKAGE VIGNETTE FOR MORE DETAILS ON THE MODEL SPECIFICATIONS)
+
+rfmodel <- randomForest(habitatid ~ SST + CHLA + Bathy + Distcoast + Distslope,
+data = train,importance=TRUE,ntree=300,mtry=2)
+
+#ASSESS THE MODEL’S PERFORMANCE
+
+rfmodel
+summary(rfmodel)
+
+#VISUALLY ASSESS THE OPTIMAL NUMBER OF TREES TO USE IN THE RANDOM FOREST MODEL
+
+dev.new()
+plot(rfmodel)
+
+#CROSS VALIDATE THE RANDOM FOREST MODEL
+
+set.seed(123)
+result<-rfcv(x,y,cv.fold=5,scale="log",step=0.2,recursive=FALSE)
+dev.new()
+with(result, plot(n.var, error.cv, log="x", type="o", lwd=2))
+
+#ASSESS AND PLOT THE VARIABLE IMPORTANCES
+
+varimportance<-importance(rfmodel)
+dev.new()
+varImpPlot(rf1model)
+
+#ASSESS THE OVERALL MODEL PERFORMANCE
+
+predicted_classes <- predict(rfmodel, newdata = test)
+test$predictedhabitat <- predicted_classes
+conf_matrix <- table(predicted_classes, test$habitatid)
+modelaccuracy <- sum(diag(conf_matrix)) / sum(conf_matrix)
+
+#ASSESS THE MODEL PERFORMANCE FOR EACH HABITAT TYPE
+
+classcm <- confusionMatrix(data = test$predictedhabitat, reference = test$habitatid)
+class_metrics <- classcm$byClass
+
+#SAVE THE RANDOM FOREST MODEL
+
+saveRDS(rfmodel, file = "D:/sb_RF_prediction.rds")
+
+#NOW USE THE TRAINED RANDOM FOREST MODEL TO PREDICT BENTHIC HABITATS FOR THE ABSENCE LOCATIONS
+
+absencepredictions <- predict(rfmodel, newdata = sba)
+
+#BIND THE HABITAT PREDICTIONS TO THE ABSENCE DATAFRAME
+
+sba$habitatid <- absencepredictions
+
+#SPECIFY THE BENTHIC HABITATS FOR THE ABSENCE PREDICTIONS
+
+sbahabitats <- sba %>%
+mutate(Habitat = case_when(
+habitatid == 1 ~ "bare sand",
+194
+habitatid == 2 ~ "invertebrate boulder",
+habitatid == 3 ~ "invertebrate reef",
+habitatid == 4 ~ "macroalgae reef",
+habitatid == 5 ~ "macroalgae meadow",
+habitatid == 6 ~ "sponges sand",
+))
+
+#BIND THE HABITAT PREDICTIONS WITH THE PRESENCE DATA
+
+habpreds<-rbind(sbp,sbahabitats)
+
+#SAVE THE RANDOM FOREST BENTHIC HABITAT PREDICTIONS
+
+setwd("D:/")
+write.table(habpreds,"sb_RF_benthichabitat_predictions.csv",sep=",",col.names = TRUE,row.names = FALSE)
+
+#PLOT A MAP OF THESE BENTHIC HABITATS ON THE CONTINENTAL SHELF IN SOUTHERN AUSTRALIA
+#FIRST READ IN A SHAPEFILE (HERE AN AUSTRALIAN SHAPEFILE IS USED)
+
+aus<-rgdal::readOGR(file.choose())
+
+#READ IN BATHYMETRY DATA
+
+GDALinfo("D:/bathymetrydata")
+bmap<-readGDAL("D:/bathymetrydata/ausbath.adf",offset=c(9400,10000),region.dim = c(5600,11600))
+
+#SUBSET THE DIFFERENT BENTHIC HABITATS
+
+bsand<-subset(habpreds,Broadhabitat=="bare sand")
+invb<-subset(habpreds,Broadhabitat=="invertebrate boulder")
+invr<-subset(habpreds,Broadhabitat=="invertebrate reef")
+mr<-subset(habpreds,Broadhabitat=="macroalgae reef")
+mm<-subset(habpreds,Broadhabitat=="macroalgae meadow")
+ssand<-subset(habpreds,Broadhabitat=="sponges sand")
+
+#PLOT THE SHAPEFILE
+
+dev.new()
+plot(aus,xlim=c(136.3,138/1), ylim=c(-37.1,-35.7),col="grey")
+box()
+axis(1)
+axis(2)
+
+#PLOT THE BENTHIC HABITATS
+
+points(ssand$Longitude,ssand$Latitude,pch=19,cex=0.2,col="magenta")
+points(mm$Longitude,mm$Latitude,pch=19,cex=0.2,col="navy")
+points(mr$Longitude,mr$Latitude,pch=19,cex=0.2,col="orange")
+points(invr$Longitude,invr$Latitude,pch=19,cex=0.2,col="red")
+points(bsand$Longitude,bsand$Latitude,pch=19,cex=0.2,col="yellow")
+points(invb$Longitude,invb$Latitude,pch=19,cex=0.2,col="purple")
+
+#PLOT THE BATHYMETRY ISOBATHS
+
+contour(bmap,add=T,level=-50,col="grey80",label="")
+contour(bmap,add=T,level=-75,col="grey70",label="")
+contour(bmap,add=T,level=-100,col="grey60",label="")
+contour(bmap,add=T,level=-150,col="grey40",label="")
+contour(bmap,add=T,level=-200,col="grey20",label="")
+
+
+
+```

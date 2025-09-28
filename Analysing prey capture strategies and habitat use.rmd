@@ -1,0 +1,221 @@
+---
+title: "UntitledAnalysing prey capture strategies and habitat use"
+author: "Ruby Fox"
+date: "2025-09-25"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+## Load necessary packages
+
+You can also embed plots, for example:
+
+```{r}
+library(tidyr)
+library(dplyr)
+library(vegan)
+```
+
+## Clean and pre-process raw BORIS files
+
+```{r}
+
+#READ IN THE BORIS FILE, WHICH HAS THE CODED TIME STAMPED FORAGING AND BENTHIC HABITAT EVENTS
+
+setwd("D:/")
+borisfile<-read.csv("borisfile(RAW).csv",header=T)
+
+#REORDER THE COLUMNS
+
+borisfile<-borisfile[, c("fileid","vidnumber","timestamp",
+"behaviour","category",
+"mod1","mod2","mod3","comment","status")]
+
+#SUBSET THE FORAGING AND HABITAT DATA
+#(BELOW IS AN EXAMPLE FOR THE FORAGING DATA)
+
+habitat<-subset(borisfile,category=="Habitat types")
+foraging<-subset(borisfile,category=="Foraging behaviours")
+
+#REMOVE THE ROW NAMES IN THE FORAGING DATAFRAME
+
+row.names(foraging)<-NULL
+
+#SUBSET THE FORAGING STARTS AND STOPS
+
+foragingstarts<-subset(foraging,status=="START")
+foragingstops<-subset(foraging,status=="STOP")
+
+#REMOVE THE ROW NAMES FOR THE FORAGING STARTS AND STOPS AND CREATE AN ID COLUMN FOR EACH PREDATION EVENT
+
+row.names(foragingstarts)<-NULL
+row.names(foragingstops)<-NULL
+foragingstarts$eventid<-1:nrow(foragingstarts)
+foragingstops$eventid<-1:nrow(foragingstops)
+
+#BIND THE STARTS AND STOPS
+
+foragingcheck<-cbind(foragingstarts,foragingstops)
+
+#CLEAN THE FORAGING DATAFRAME (SHOULD HAVE THE COLUMNS: 'fileid','vidnumber','starttime','behaviour','category','mod1','mod2','mod3','comment','eventid','endtime')
+```
+
+## Calculate the duration of predation event time for different prey capture strategies
+
+```{r}
+#FIRST CALCULATE THE DURATION OF EACH PREDATION EVENT
+
+foragingcheck$duration<-0
+for (i in 1:nrow(foragingcheck)) {
+foragingcheck$duration[i] <- foragingcheck$endtime[i] - foragingcheck$starttime[i]
+}
+
+#ASSESS THE SUMMARY OF THE CALCULATIONS
+
+summary(foragingcheck$duration)
+
+#CALCULATE MEAN AND TOTAL DURATIONS ALLOCATED TO DIFFERENT PREY CAPTURE STRATEGIES
+
+means<-aggregate(duration~behaviour,data=foragingcheck,FUN=mean)
+sums<-aggregate(duration~behaviour,data=foragingcheck,FUN=sum)
+
+#CALCULATE THE TOTAL DURATION OF THE PREDATION EVENTS
+
+totaldur<-sum(foragingcheck$duration)
+
+#ADD THE TOTAL DURATION AS A COLUMN TO THE FORAGING DATAFRAME
+
+foragingcheck$totalduration<-0
+foragingcheck$totalduration<-totaldur
+
+#CALCULATE THE PROPORTION OF PREDATION EVENT TIME ALLOCATED TO DIFFERENT PREY CAPTURE STARTEGIES
+#(NEED TO DO THIS BY EACH INDIVIDUAL PREDATION EVENT, TO RUN A PERMANOVA LATER)
+
+foragingcheck$prop<-0
+for (i in 1:nrow(foragingcheck)) {
+foragingcheck$prop[i] <- foragingcheck$duration[i] / foragingcheck$totalduration[i] * 100
+}
+
+#SAVE THE FORAGING DATAFRAME
+
+setwd("D:/")
+write.table(foragingcheck,"foraging_proportion_analysis.csv",sep=",",col.names = TRUE,row.names = FALSE)
+
+#REPEAT THE ABOVE STEPS FOR CALCULATING THE PROPORTION OF TIME ALLOCATED TO DIFFERENT BENTHIC HABITATS, AND PREY CAPTURE STRATEGIES ACROSS DIFFERENT BENTHIC HABITATS
+```
+
+## Assess the allocation of time to different prey capture strategies
+
+```{r}
+
+#READ IN THE TOTAL FORAGING PROPORTION DATAFRAME CONTAING ALL THE ANIMALS TO COMPARE
+
+setwd("D:/")
+foragingprop<-read.csv("total_foraging_proportions.csv",header=T)
+
+#WIDE FORMAT THE FORAGING DATAFRAME (THIS IS REQUIRED TO CALCULATE A DISTANCE MATRIX)
+
+foragingwide <- foragingprop %>%
+pivot_wider(names_from = behaviour, values_from = prop)
+
+#CHECK THE DISTIBUTION OF THE DATA FOR THE PROPORTION OF TIME ALLOCATED TO DIFFERENT PREY CAPTURE STRATEGIES
+#(BELOW IS AN EXAMPLE FOR PROBING STRATEGIES)
+
+hist(foragingwide$probing)
+
+#(IN THIS STUDY THE PROPORTION OF TIME ALLOCATED TO DIFFERENT PREY CAPTURE STRATEGIES ALL SHOWED NONNORMAL DISTRIBUTIONS, SO PERMANOVAS WERE USED TO ASSESS SIGNIFICANT DIFFERENCES)
+#FIRST ENSURE THAT THERE ARE NO 'NA' VALUES
+
+foragingwide[is.na(foragingwide)]<-0
+
+#CALCULATE A DISTANCE MATRIX FOR THE PROPORTION OF PREDATION EVENT TIME ALLOCATED TO DIFFERENT PREY CAPTURE STRATEGIES (USING THE BRAY-CURITS DISTANCE)
+
+set.seed((50))
+dmatrix <- vegdist(foragingwide, method = "bray")
+print(dmatrix)
+str(dmatrix)
+
+#PERFORM HIERARCHICAL CLUSTERING ON THE DISTANCE MATRIX
+
+hc <- hclust(as.dist(dmatrix))
+
+#PLOT A DENDROGRAM TO VISUALISE THE DIFFERENCES BETWEEN INDIVIDUAL SEA LIONS
+
+dev.new()
+plot(hc, labels = rownames(dmatrix), cex = 0.8)
+text(hc$height, labels = round(hc$height, 2), xpd = TRUE, srt = 90, pos = 2)
+
+#SET THE CUT-OFF VALUE FOR DISTINGUISHING THE SEPARATE CLUSTER
+
+cut_off_value< 0.5
+clusters <- cutree(hc, h = cut_off_value)
+clusters
+
+#ADD THE CUT-OFF VALUE TO THE DENDROGRAM
+
+abline(h = 0.5, col = "red", lty = 2)
+
+#REGROUP THE INDIVIDUALS BASED ON THE RESULTS OF THE HIERARCHICAL CLUSTERING
+#FIRSTLY, SUBSET EACH INDIVIDUAL BY THEIR ANIMAL ID
+
+dr1<-subset(foragingprop,animalid=="dr1")
+dr2<-subset(foragingprop,animalid=="dr2")
+li1<-subset(foragingprop,animalid=="li1")
+li2<-subset(foragingprop,animalid=="li2")
+li3<-subset(foragingprop,animalid=="li3")
+lw1<-subset(foragingprop,animalid=="lw1")
+lw2<-subset(foragingprop,animalid=="lw2")
+oi1<-subset(foragingprop,animalid=="oi1")
+oi2<-subset(foragingprop,animalid=="oi2")
+sb3<-subset(foragingprop,animalid=="sb3")
+
+#THEN GROUP EACH INDIVIUDAL BY THE CLUSTER IT WAS ASSIGNED TO
+
+sitwait<-lw1
+sitwait$clusterid<-'sw'
+chasing<-rbind(li3,lw2,oi1)
+chasing$clusterid<-'chasing'
+probing<-rbind(dr1,dr2,li1,li2,oi2,sb3)
+probing$clusterid<-'probing'
+
+#REBIND THESE INTO A NEW DATAFRAME
+
+strategies<-rbind(sw,chasing,probing)
+
+#REMOVE THE ANIMAL ID COLUMN
+
+strategies$animalid<-NULL
+
+#SAVE THE PREY CAPTURE STRATEGY CLUSTER DATAFRAME
+
+write.table(strategies,"foraging_strategies_cluster.csv",sep=",",col.names = TRUE,row.names = FALSE)
+
+#ENSURE THAT THERE ARE NO 'NA' VALUES
+
+strategies[is.na(strategies)]<-0
+
+#CALCULATE A DISTANCE MATRIX FROM THE PREY CAPTURE STRATEGY CLUSTER DATAFRAME (USING THE BRAY-CURTIS DISTANCE)
+
+dmatrix <- vegdist(strategies, method = "bray",na.rm=FALSE)
+print(dmatrix)
+str(dmatrix)
+
+#RUN A PERMANOVA COMPARING THE USE OF PREY CAPTURE STRATEGIES BETWEEN CLUSTERS OF SEA LIONS WITH 999 PERMUTATIONS (ENSURE THAT THE CLUSTER ID IS SPECIFIED AS A FACTOR)
+
+pmodel<-adonis2(dmatrix~as.factor(strategies$clusterid), data=strategies, permutations=999)
+print(pmodel)
+
+#(SIGNIFICANT DIFFERENCES WERE FOUND BETWEEN THE USE OF PREY CAPTURE STRATEGIES BETWEEN DIFFERENT SEA LIONS, THEREFORE THESE DIFFERENCES CAN BE INVESTIGATED IN MORE DEPTH USING A PAIRWISE PERMANOVA)
+
+dispersion<-betadisper(dmatrix, group=strategies$clusterid)
+dispersion
+set.seed(123)
+permutest(dispersion, pairwise=TRUE)
+
+#REPEAT THE ABOVE STEPS FOR ANALYSING THE ALLOCATION OF TIME TO DIFFERENT BENTHIC HABITATS, AND PREY CAPTURE STRATEGIES ACROSS DIFFERENT BENTHIC HABITATS
+```
+
+## 

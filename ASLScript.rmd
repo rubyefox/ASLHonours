@@ -1,0 +1,795 @@
+---
+
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+# Sea Lion Foraging Machine Learning Analysis
+
+Analysis of animal-borne video and tracking data with accelerometry.
+
+## Load required libraries
+
+```{r}
+# Load required libraries for ML creation
+library(dplyr)
+library(ggplot2)
+library(randomForest)
+library(caret)
+library(e1071)
+library(xgboost)
+library(lubridate)
+library(geosphere)
+library(signal)
+library(cluster)
+library(factoextra)
+library(zoo)
+library(fuzzyjoin)
+library(slider)
+
+#necessary packages for dr script
+#library(rgdal)
+library(sf)
+library(terra)
+library(trip)
+library(sp)
+library(dplyr)
+library(FactoClass)
+library(diveMove)
+library(TrackReconstruction)
+library(tidyr)
+library(lubridate)
+library(trajr)
+library(raster)
+library(ggplot2)
+library(ggfortify)
+library(olsrr)
+library(factoextra)
+
+# Set seed for reproducibility
+set.seed(123)
+```
+
+## Data loading and pre-processing
+
+### Tracking data
+
+```{r}
+
+# Function to load and preprocess tracking data
+
+# Load GPS/dive data (assuming CSV format)
+tracking_data <- read.csv("/Users/rubyelizabethfox/Dropbox/N.Angelakis PhD/Seal Bay Data/SB7 (Daphne and pup)/sb7_georeferenced_deadreckoned_track_1hz.csv") #change to 25hz for real
+#tracking_data <- head(tracking_data, 100)
+head(tracking_data)
+
+labels(tracking_data)
+# Expected columns: datetime, lat, lon, depth, temperature, individual_id
+# [1] "DateTime"  "Distance"  "LatRad"    "LongRad"   "Latitude"  "Longitude"
+# [7] "Depth"     "DRCalcSpd" "NewX"      "NewY"      "Bearing"   "index" 
+
+# Convert datetime
+tracking_data <- tracking_data %>%
+  rename(datetime = DateTime, 
+         depth = Depth, 
+         distance = Distance, 
+         lat = Latitude,
+         lon = Longitude)
+tracking_data$datetime <- as.POSIXct(tracking_data$datetime, tz = "UTC")
+
+# Add individual_id (if you have a value, otherwise set as NA or provide the actual value)
+tracking_data$individual_id <- "Daphne" # or whatever the correct ID is
+  
+# Sort by individual and time
+tracking_data <- tracking_data %>%
+    arrange(individual_id, datetime)
+  
+head(tracking_data)
+```
+
+### Accelerometry data
+
+```{r}
+
+# Function to load accelerometry data
+acc_data <- read.csv("/Users/rubyelizabethfox/Dropbox/N.Angelakis PhD/Seal Bay Data/SB7 (Daphne and pup)/AccMag File/sb7_timematched_accy_mag_depth.csv")
+acc_data <- head(acc_data, 100)
+  
+# Expected columns: datetime, acc_x, acc_y, acc_z, individual_id
+labels(acc_data)
+# [1] "DateTime" "AccSurge" "AccSway"  "AccHeave" "MagSurge" "MagSway" 
+#[7] "MagHeave" "Depth"  
+
+# rename headings 
+acc_data <- acc_data %>%
+  rename(datetime = DateTime, 
+         depth = Depth, 
+         acc_x = AccSurge,
+         acc_y = AccSway,
+         acc_z = AccHeave, 
+         mag_x = MagSurge, 
+         mag_y = MagSway, 
+         mag_z = MagSurge)
+
+# Add individual_id (if you have a value, otherwise set as NA or provide the actual value)
+acc_data$individual_id <- "Daphne" # or whatever the correct ID is
+
+# Convert datetime
+acc_data$datetime <- as.POSIXct(acc_data$datetime, tz = "UTC")
+  
+# Calculate overall dynamic body acceleration (ODBA)
+acc_data$odba <- sqrt(acc_data$acc_x^2 + acc_data$acc_y^2 + acc_data$acc_z^2)
+  
+# Sort by individual and time
+acc_data <- acc_data %>%
+    arrange(individual_id, datetime)
+  
+head(acc_data)
+
+```
+
+#### Dive data
+
+```{r}
+
+#Load dive metrics 
+dive_data <- read.csv("/Users/rubyelizabethfox/Dropbox/N.Angelakis PhD/Seal Bay Data/SB7 (Daphne and pup)/sb7_diveMove_Rexport.csv")
+#dive_data <- head(dive_data, 100)
+
+#expected columns: divedepth, diveduration
+labels(dive_data)
+# [1] "dive_phases"                 "tdr_time"                   [3] "depth"                       "gross_activity.phase.id"   [5] "gross_activity.activity"     "gross_activity.begin"      [7] "gross_activity.end"          "dive_activity.dive.id"      [9] "dive_activity.dive.activity" "dive_activity.postdive.id"  
+
+# Convert datetime
+#ensure UTC timezone
+#dive_data$gross_activity.begin <- as.POSIXct##(dive_data$gross_activity.begin, tz = "UTC")
+#dive_data$gross_activity.end <- as.POSIXct(dive_data$gross_activity.end, tz = "UTC")
+
+# Add individual_id (if you have a value, otherwise set as NA or provide the actual value)
+dive_data$individual_id <- "Daphne" # or whatever the correct ID is
+
+dive_data <- dive_data %>%
+  mutate(tdr_time = ymd_hms(tdr_time))
+
+# dive_data <- dive_data %>%
+#   dplyr::filter(dive_activity.postdive.id != 0) %>%        # Exclude id 0
+#   mutate(tdr_time = lubridate::ymd_hms(tdr_time)) %>%
+#   group_by(dive_activity.postdive.id) %>%
+#   summarise(
+#     tdr_time = tdr_time,
+#     dive_start = min(tdr_time, na.rm = TRUE),
+#     dive_end   = max(tdr_time, na.rm = TRUE),
+#     dive_duration_sec = as.numeric(difftime(dive_end, dive_start, units = "secs")),
+#     max_depth = max(depth, na.rm = TRUE),
+#     individual_id = first(individual_id),
+#     .groups = "drop"
+#   ) %>%
+#   dplyr::filter(dive_duration_sec >= 10) %>%
+#   arrange(dive_start)
+
+dive_data <- dive_data %>%  # ensure datetime
+  dplyr::filter(dive_activity.postdive.id != 0) %>% 
+  group_by(dive_activity.postdive.id) %>%
+  summarise(
+    dive_start  = min(tdr_time, na.rm = TRUE),
+    dive_end    = max(tdr_time, na.rm = TRUE),
+    duration_s  = as.numeric(difftime(dive_end, dive_start, units = "secs")),
+    max_depth   = max(depth, na.rm = TRUE)
+  ) %>%
+  dplyr::filter(duration_s >= 10) %>%
+  ungroup()
+
+head(dive_data)
+
+```
+
+### Behavioural data
+
+```{r}
+
+# Load foraging behavior labels from video analysis
+labels <- read.csv("/Users/rubyelizabethfox/Dropbox/N.Angelakis PhD/Seal Bay Data/SB7 (Daphne and pup)/sb7_video_analysis.csv")
+labels <- head(labels, 100)
+  
+# Expected columns: datetime_start, datetime_end, behavior, individual_id
+# Behaviors: "foraging", "traveling", "resting", "diving"
+labels(labels)
+#  [1] "timestamp" "datetime"  "vidnumber" "behaviour" "category"  "mod1"     
+# [7] "mod2"      "mod3"      "comment"   "status"    "fileid"
+
+# Convert datetime
+labels$datetime <- as.POSIXct(labels$datetime, tz = "UTC")
+
+# Create DateTime_start and DateTime_end
+#    - Here, DateTime_start is the current row's datetime
+#    - DateTime_end is the next row's datetime, or NA for the last row
+labels$datetime_start <- labels$datetime
+labels$datetime_end <- dplyr::lead(labels$datetime)
+
+#ensure UTC timezone
+labels$datetime_start <- as.POSIXct(labels$datetime_start, tz = "UTC")
+labels$datetime_end <- as.POSIXct(labels$datetime_end, tz = "UTC")
+  
+# Add individual_id (if you have a value, otherwise set as NA or provide the actual value)
+labels$individual_id <- "Daphne" # or whatever the correct ID is
+
+# Sort by individual and time
+labels <- labels %>%
+    arrange(individual_id, datetime)
+  
+head(labels)
+
+```
+
+## Feature engineering
+
+### Movement metrics
+
+```{r}
+# Function to calculate movement metrics
+
+# Time differences
+tracking_data <- tracking_data %>%
+  mutate(
+    time_diff = as.numeric(difftime(datetime, lag(datetime), units = "secs"))
+  )
+head(tracking_data)
+
+# Distance calculations (Haversine)
+tracking_data <- tracking_data %>%
+  mutate(
+    distance = ifelse(is.na(lag(lat)), 0, 
+                      distHaversine(cbind(lag(lon), lag(lat)), 
+                                    cbind(lon, lat)))
+  )
+head(tracking_data)
+
+# Speed (m/s)
+tracking_data <- tracking_data %>%
+  mutate(
+    speed = ifelse(time_diff > 0, distance / time_diff, 0)
+  )
+head(tracking_data)
+
+# Bearing changes
+tracking_data <- tracking_data %>%
+  mutate(
+    bearing = ifelse(is.na(lag(lat)), 0,
+                     bearing(cbind(lag(lon), lag(lat)), 
+                             cbind(lon, lat)))
+  )
+head(tracking_data)
+
+# Turn angles
+tracking_data <- tracking_data %>%
+  mutate(
+    turn_angle = abs(bearing - lag(bearing, default = 0)),
+    turn_angle = ifelse(turn_angle > 180, 360 - turn_angle, turn_angle)
+  )
+head(tracking_data)
+
+# Sinuosity (path tortuosity)
+tracking_data <- tracking_data %>%
+  mutate(
+    straight_distance = ifelse(row_number() >= 3,
+                               distHaversine(cbind(lag(lon, 2), lag(lat, 2)),
+                                             cbind(lon, lat)), 0),
+    path_distance = distance + lag(distance, default = 0),
+    sinuosity = ifelse(straight_distance > 0, path_distance / straight_distance, 1)
+  )
+head(tracking_data)
+```
+
+#### Dive features
+
+```{r}
+
+dive_loc <- fuzzy_left_join(
+  dive_summary,
+  tracking_data,
+  by = c("dive_start" = "datetime"),
+  match_fun = list(`<=`)
+)
+
+dive_summary <- dive_summary %>%
+  mutate(mid_time = dive_start + (duration_s / 2))
+
+dive_with_loc <- fuzzy_left_join(
+  dive_summary, tracking,
+  by = c("mid_time" = "datetime"),
+  match_fun = list(~ abs(difftime(.x, .y, units = "secs")) < 30) # tolerance = 30s
+)
+
+
+setDT(dive_summary)[, `:=`(dive_start = as.POSIXct(dive_start), dive_end = as.POSIXct(dive_end))]
+setDT(tracking)
+
+setkey(tracking, datetime)
+setkey(dive_summary, dive_start, dive_end)
+
+dive_with_tracks <- foverlaps(tracking, dive_summary, by.x = c("datetime", "datetime"))
+
+
+
+
+
+
+
+
+
+
+
+
+summary(tracking_data)
+summary(dive_summary)
+
+
+# Dive metrics
+#      dive_depth = pmax(0, -depth), # Assuming depth is negative underwater
+#      dive_duration = ifelse(dive_depth > 1, 1, 0), # Binary diving indicator
+      
+# Assuming:
+# tracking_data = your tracking dataframe (e.g. from TrackReconstruction)
+# dive_summary = the summary dataframe you just created
+
+# Make sure time columns are POSIXct
+dive_summary <- dive_summary %>%
+  mutate(tdr_time = ymd_hms(tdr_time))
+
+dive_summary <- dive_summary %>%
+  mutate(dive_start = ymd_hms(dive_start),
+         dive_end   = ymd_hms(dive_end), 
+         tdr_time = ymd_hms(tdr_time))
+
+#tracking_data_joined <- fuzzy_left_join(
+#  tracking_data,
+#  dive_summary,
+#  by = c("tdr_time" = "datetime", "individual_id" = "individual_id"),
+#  match_fun = list(`>=`, `<=`)
+#)
+
+tracking_data_joined <- fuzzy_left_join(
+  tracking_data,
+  dive_summary,
+  by = c("datetime" = "dive_start", "datetime" = "dive_end"),
+  match_fun = list(`>=`, `<=`)
+)
+head(tracking_data_joined)
+summary(tracking_data_joined)
+summary(dive_data)
+
+#summary(dive_data$tdr_time)
+#summary(tracking_data$datetime)
+
+class(tracking_data$datetime)
+
+```
+
+### Accelerometry features
+
+```{r}
+
+acc_data <- acc_data %>%
+  arrange(datetime) %>%
+  mutate(
+    odba_mean = slide_dbl(odba, mean, .before = 29, .after = 30, .complete = FALSE),
+    odba_sd = slide_dbl(odba, sd, .before = 29, .after = 30, .complete = FALSE),
+    odba_max = slide_dbl(odba, max, .before = 29, .after = 30, .complete = FALSE),
+    acc_var_x = slide_dbl(acc_x, var, .before = 29, .after = 30, .complete = FALSE),
+    acc_var_y = slide_dbl(acc_y, var, .before = 29, .after = 30, .complete = FALSE),
+    acc_var_z = slide_dbl(acc_z, var, .before = 29, .after = 30, .complete = FALSE),
+    pitch = atan2(acc_x, sqrt(acc_y^2 + acc_z^2)) * 180/pi,
+    roll  = atan2(acc_y, sqrt(acc_x^2 + acc_z^2)) * 180/pi,
+    activity_count = slide_int(
+      odba, 
+      ~ sum(.x > quantile(.x, 0.75, na.rm = TRUE), na.rm = TRUE),
+      .before = 29, .after = 30, .complete = FALSE
+    )
+  ) %>%
+  ungroup()
+
+head(acc_data)
+
+```
+
+### Time-based features
+
+```{r}
+
+# 1. Make a copy of your data
+data1 <- data
+
+# 2. Extract hour
+data1 <- data1 %>%
+  mutate(hour = hour(datetime))
+head(data1)
+
+# 3. Extract day of year
+data1 <- data1 %>%
+  mutate(day_of_year = yday(datetime))
+head(data1)
+
+# 4. Circadian features
+data1 <- data1 %>%
+  mutate(
+    hour_sin = sin(2 * pi * hour / 24),
+    hour_cos = cos(2 * pi * hour / 24)
+  )
+head(data1)
+
+# 5. Seasonal features
+data1 <- data1 %>%
+  mutate(
+    day_sin = sin(2 * pi * day_of_year / 365),
+    day_cos = cos(2 * pi * day_of_year / 365)
+  )
+head(data1)
+
+# 6. Time of day categories
+data1 <- data1 %>%
+  mutate(
+    time_period = case_when(
+      hour >= 6 & hour < 12 ~ "morning",
+      hour >= 12 & hour < 18 ~ "afternoon", 
+      hour >= 18 & hour < 24 ~ "evening",
+      TRUE ~ "night"
+    )
+  )
+head(data1)
+```
+
+### Foraging labels
+
+```{r}
+
+# 1. Make a copy of tracking_data for modification
+tracking_labeled <- tracking_data
+
+# 2. Check how many rows you have
+nrow(tracking_labeled)
+
+# 3. Add foraging label by row
+tracking_labeled <- tracking_labeled %>%
+  rowwise() %>%
+  mutate(
+    foraging = any(sapply(1:nrow(video_labels), function(i) {
+      label <- video_labels[i, ]
+      label$individual_id == individual_id &
+        datetime >= label$datetime_start &
+        datetime <= label$datetime_end &
+        label$behavior == "foraging"
+    }))
+  )
+head(tracking_labeled)
+
+# 4. Ungroup to return a regular dataframe
+tracking_labeled <- tracking_labeled %>% ungroup()
+head(tracking_labeled)
+```
+
+## Data integration and preparation
+
+### Integrate all data sources
+
+```{r}
+# 1. Load data
+tracking <- load_tracking_data(tracking_file)
+head(tracking)
+
+acc_data <- load_accelerometry_data(acc_file)
+head(acc_data)
+
+video_labels <- load_foraging_labels(labels_file)
+head(video_labels)
+
+# 2. Calculate features for tracking
+tracking_features <- tracking %>%
+  calculate_movement_features()
+head(tracking_features)
+
+tracking_features <- tracking_features %>%
+  extract_temporal_features()
+head(tracking_features)
+
+# 3. Calculate features for accelerometry
+acc_features <- calculate_acc_features(acc_data)
+head(acc_features)
+
+# 4. Merge tracking and accelerometry data
+combined_data <- tracking_features %>%
+  left_join(acc_features, by = c("individual_id", "datetime"))
+head(combined_data)
+
+# 5. Add foraging labels
+final_data <- create_foraging_labels(combined_data, video_labels)
+head(final_data)
+
+# 6. Remove rows with missing critical features
+final_data <- final_data %>%
+  filter(!is.na(speed), !is.na(odba_mean), !is.na(dive_depth))
+head(final_data)
+```
+
+## Machine Learning models
+
+### Prepare data
+
+```{r}
+# Function to prepare data for ML
+prepare_ml_data <- function(integrated_data) {
+  # Select features for modeling
+  feature_cols <- c("speed", "turn_angle", "dive_depth", "sinuosity",
+                    "odba_mean", "odba_sd", "odba_max", 
+                    "acc_var_x", "acc_var_y", "acc_var_z",
+                    "pitch", "roll", "activity_count",
+                    "hour_sin", "hour_cos", "day_sin", "day_cos")
+  
+  ml_data <- integrated_data %>%
+    select(all_of(feature_cols), foraging, individual_id) %>%
+    na.omit()
+  
+  # Convert foraging to factor
+  ml_data$foraging <- as.factor(ml_data$foraging)
+  
+  return(ml_data)
+}
+```
+
+### Train Random Forest Model
+
+```{r}
+# Function to train Random Forest model
+train_random_forest <- function(train_data) {
+  # Remove individual_id from features
+  features <- train_data %>% select(-foraging, -individual_id)
+  
+  rf_model <- randomForest(
+    x = features,
+    y = train_data$foraging,
+    ntree = 500,
+    mtry = sqrt(ncol(features)),
+    importance = TRUE,
+    do.trace = 100
+  )
+  
+  return(rf_model)
+}
+```
+
+### Train SVM Model
+
+```{r}
+# Function to train SVM model
+train_svm <- function(train_data) {
+  # Remove individual_id from features
+  features <- train_data %>% select(-individual_id)
+  
+  # Scale features
+  scaled_features <- scale(features %>% select(-foraging))
+  
+  svm_model <- svm(
+    foraging ~ .,
+    data = data.frame(scaled_features, foraging = features$foraging),
+    kernel = "radial",
+    cost = 1,
+    gamma = 0.1,
+    probability = TRUE
+  )
+  
+  return(list(model = svm_model, scaler = attributes(scaled_features)))
+}
+```
+
+### Train XGBoost Model
+
+```{r}
+train_xgboost <- function(train_data) {
+  # Prepare data for XGBoost
+  features <- train_data %>% select(-foraging, -individual_id)
+  
+  # Convert factors to numeric
+  y_numeric <- as.numeric(train_data$foraging) - 1  # 0 for FALSE, 1 for TRUE
+  
+  dtrain <- xgb.DMatrix(data = as.matrix(features), label = y_numeric)
+  
+  xgb_model <- xgb.train(
+    params = list(
+      objective = "binary:logistic",
+      eval_metric = "auc",
+      max_depth = 6,
+      eta = 0.1,
+      subsample = 0.8,
+      colsample_bytree = 0.8
+    ),
+    data = dtrain,
+    nrounds = 100,
+    verbose = 1
+  )
+  
+  return(xgb_model)
+}
+```
+
+## Model evaluation
+
+### Evaluating models
+
+```{r}
+# Function to evaluate models
+evaluate_models <- function(models, test_data) {
+  results <- list()
+  
+  # Prepare test data
+  test_features <- test_data %>% select(-foraging, -individual_id)
+  true_labels <- test_data$foraging
+  
+  # Random Forest evaluation
+  rf_pred <- predict(models$rf, test_features, type = "prob")[,2]
+  rf_pred_class <- predict(models$rf, test_features)
+  
+  results$rf <- list(
+    auc = pROC::auc(pROC::roc(true_labels, rf_pred)),
+    accuracy = mean(rf_pred_class == true_labels),
+    confusion_matrix = confusionMatrix(rf_pred_class, true_labels)
+  )
+```
+
+### SVM evaluation
+
+```{r}
+  # SVM evaluation (if available)
+  if (!is.null(models$svm)) {
+    # Scale test features using training scaler
+    test_scaled <- scale(test_features, 
+                         center = models$svm$scaler$`scaled:center`,
+                         scale = models$svm$scaler$`scaled:scale`)
+    
+    svm_pred <- predict(models$svm$model, test_scaled, probability = TRUE)
+    svm_prob <- attr(svm_pred, "probabilities")[,2]
+    
+    results$svm <- list(
+      auc = pROC::auc(pROC::roc(true_labels, svm_prob)),
+      accuracy = mean(svm_pred == true_labels),
+      confusion_matrix = confusionMatrix(svm_pred, true_labels)
+    )
+  }
+  
+```
+
+### XGBoost evaluation
+
+```{r}
+  # XGBoost evaluation
+  if (!is.null(models$xgb)) {
+    dtest <- xgb.DMatrix(data = as.matrix(test_features))
+    xgb_pred <- predict(models$xgb, dtest)
+    xgb_pred_class <- as.factor(ifelse(xgb_pred > 0.5, "TRUE", "FALSE"))
+    
+    results$xgb <- list(
+      auc = pROC::auc(pROC::roc(true_labels, xgb_pred)),
+      accuracy = mean(xgb_pred_class == true_labels),
+      confusion_matrix = confusionMatrix(xgb_pred_class, true_labels)
+    )
+  }
+  
+  return(results)
+}
+```
+
+### Plot feature importance
+
+```{r}
+# Function to plot feature importance
+plot_feature_importance <- function(rf_model) {
+  # Extract importance
+  importance_df <- data.frame(
+    Feature = rownames(importance(rf_model)),
+    Importance = importance(rf_model)[, "MeanDecreaseGini"]
+  ) %>%
+    arrange(desc(Importance))
+  
+  # Plot
+  ggplot(importance_df, aes(x = reorder(Feature, Importance), y = Importance)) +
+    geom_col(fill = "steelblue") +
+    coord_flip() +
+    labs(
+      title = "Feature Importance for Foraging Prediction",
+      x = "Features",
+      y = "Mean Decrease in Gini"
+    ) +
+    theme_minimal()
+}
+```
+
+## Main analysis workflow
+
+### Example useage
+
+```{r}
+# Example usage (uncomment and modify file paths as needed)
+main_analysis <- function() {
+  # # Load and integrate data
+  # data <- integrate_data(
+  #   tracking_file = "tracking_data.csv",
+  #   acc_file = "accelerometry_data.csv", 
+  #   labels_file = "video_labels.csv"
+  # )
+  # 
+  # # Prepare ML data
+  # ml_data <- prepare_ml_data(data)
+  # 
+  # # Split data by individual (leave-one-out cross-validation approach)
+  # individuals <- unique(ml_data$individual_id)
+  # 
+  # # For demonstration, use simple train/test split
+  # train_indices <- sample(nrow(ml_data), 0.8 * nrow(ml_data))
+  # train_data <- ml_data[train_indices, ]
+  # test_data <- ml_data[-train_indices, ]
+  # 
+  # # Train models
+  # print("Training Random Forest...")
+  # rf_model <- train_random_forest(train_data)
+  # 
+  # print("Training SVM...")
+  # svm_model <- train_svm(train_data)
+  # 
+  # print("Training XGBoost...")
+  # xgb_model <- train_xgboost(train_data)
+  # 
+  # # Combine models
+  # models <- list(rf = rf_model, svm = svm_model, xgb = xgb_model)
+  # 
+  # # Evaluate models
+  # print("Evaluating models...")
+  # results <- evaluate_models(models, test_data)
+  # 
+  # # Print results
+  # for (model_name in names(results)) {
+  #   cat("\n", toupper(model_name), "Results:\n")
+  #   cat("AUC:", round(results[[model_name]]$auc, 3), "\n")
+  #   cat("Accuracy:", round(results[[model_name]]$accuracy, 3), "\n")
+  #   print(results[[model_name]]$confusion_matrix)
+  # }
+  # 
+  # # Plot feature importance
+  # importance_plot <- plot_feature_importance(rf_model)
+  # print(importance_plot)
+  # 
+  # return(list(data = data, models = models, results = results))
+}
+```
+
+### Predict foraging behaviour
+
+```{r}
+# Function to predict foraging behavior on new data
+predict_foraging <- function(model, new_data, model_type = "rf") {
+  if (model_type == "rf") {
+    predictions <- predict(model, new_data, type = "prob")
+    return(data.frame(
+      foraging_probability = predictions[,2],
+      predicted_class = predict(model, new_data)
+    ))
+  }
+  # Add other model types as needed
+}
+```
+
+### Analysis summary
+
+```{r}
+# Print analysis summary
+cat("Sea Lion Foraging ML Analysis Code Loaded Successfully!\n")
+cat("Key Functions:\n")
+cat("- load_tracking_data(): Load GPS/dive tracking data\n")
+cat("- load_accelerometry_data(): Load accelerometry data\n")
+cat("- integrate_data(): Combine all data sources with feature engineering\n")
+cat("- train_random_forest(): Train Random Forest model\n")
+cat("- train_svm(): Train Support Vector Machine model\n")
+cat("- train_xgboost(): Train XGBoost model\n")
+cat("- evaluate_models(): Compare model performance\n")
+cat("- main_analysis(): Run complete analysis workflow\n")
+cat("\nUncomment and modify file paths in main_analysis() to run with your data.\n")
+```

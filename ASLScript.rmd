@@ -28,6 +28,7 @@ library(factoextra)
 library(zoo)
 library(fuzzyjoin)
 library(slider)
+library(data.table)
 
 #necessary packages for dr script
 #library(rgdal)
@@ -182,6 +183,7 @@ dive_data <- dive_data %>%  # ensure datetime
   ungroup()
 
 head(dive_data)
+summary(dive_data)
 
 ```
 
@@ -280,92 +282,57 @@ tracking_data <- tracking_data %>%
     sinuosity = ifelse(straight_distance > 0, path_distance / straight_distance, 1)
   )
 head(tracking_data)
+
+nrow(tracking_data)
 ```
 
 #### Dive features
 
 ```{r}
 
-##
+#Firstly, subset data before performing any joining. This will help to reduce computing power needs (ie. for fuzzyleft joins)
 
-dive_loc <- fuzzy_left_join(
-  dive_summary,
-  tracking_data,
-  by = c("dive_start" = "datetime"),
-  match_fun = list(`<=`)
+# Convert to data.table
+dive_dt <- as.data.table(dive_data)
+tracking_dt <- as.data.table(tracking_data)
+
+# Ensure datetime columns are POSIXct
+dive_dt[, mid_time := dive_start + seconds(duration_s)]
+tracking_dt[, datetime := as.POSIXct(datetime, tz = "UTC")]
+
+# Create ±30s intervals around mid_time for each dive
+dive_dt[, `:=`(start_window = mid_time - 30, end_window = mid_time + 30)]
+
+# Prepare interval columns for foverlaps
+dive_dt[, `:=`(start = start_window, end = end_window)]
+tracking_dt[, `:=`(start = datetime, end = datetime)]
+
+# Set keys for foverlaps (required)
+setkey(dive_dt, start, end)
+setkey(tracking_dt, start, end)
+
+# Keep original dive IDs to merge back later
+dive_dt[, dive_id := .I]
+
+# Perform the interval join (all dives kept)
+dive_with_loc <- foverlaps(
+  dive_dt, tracking_dt,
+  type = "any",
+  nomatch = NA  # keep dives without matches
 )
 
-dive_summary <- dive_summary %>%
-  mutate(mid_time = dive_start + (duration_s / 2))
+# Optional: choose the closest tracking record per dive
+dive_with_loc[, time_diff := abs(difftime(mid_time, datetime, units = "secs"))]
+dive_with_loc <- dive_with_loc[order(dive_id, time_diff)]
+dive_with_loc <- dive_with_loc[, .SD[1], by = dive_id]  # closest match or NA
 
-dive_with_loc <- fuzzy_left_join(
-  dive_summary, tracking,
-  by = c("mid_time" = "datetime"),
-  match_fun = list(~ abs(difftime(.x, .y, units = "secs")) < 30) # tolerance = 30s
-)
+# Remove helper columns
+dive_with_loc[, c("start", "end", "time_diff", "dive_id") := NULL]
 
+# Inspect
+head(dive_with_loc)
 
-setDT(dive_summary)[, `:=`(dive_start = as.POSIXct(dive_start), dive_end = as.POSIXct(dive_end))]
-setDT(tracking)
-
-setkey(tracking, datetime)
-setkey(dive_summary, dive_start, dive_end)
-
-dive_with_tracks <- foverlaps(tracking, dive_summary, by.x = c("datetime", "datetime"))
-
-
-
-
-
-
-
-
-
-
-
-
-summary(tracking_data)
-summary(dive_summary)
-
-
-# Dive metrics
-#      dive_depth = pmax(0, -depth), # Assuming depth is negative underwater
-#      dive_duration = ifelse(dive_depth > 1, 1, 0), # Binary diving indicator
-      
-# Assuming:
-# tracking_data = your tracking dataframe (e.g. from TrackReconstruction)
-# dive_summary = the summary dataframe you just created
-
-# Make sure time columns are POSIXct
-dive_summary <- dive_summary %>%
-  mutate(tdr_time = ymd_hms(tdr_time))
-
-dive_summary <- dive_summary %>%
-  mutate(dive_start = ymd_hms(dive_start),
-         dive_end   = ymd_hms(dive_end), 
-         tdr_time = ymd_hms(tdr_time))
-
-#tracking_data_joined <- fuzzy_left_join(
-#  tracking_data,
-#  dive_summary,
-#  by = c("tdr_time" = "datetime", "individual_id" = "individual_id"),
-#  match_fun = list(`>=`, `<=`)
-#)
-
-tracking_data_joined <- fuzzy_left_join(
-  tracking_data,
-  dive_summary,
-  by = c("datetime" = "dive_start", "datetime" = "dive_end"),
-  match_fun = list(`>=`, `<=`)
-)
-head(tracking_data_joined)
-summary(tracking_data_joined)
-summary(dive_data)
-
-#summary(dive_data$tdr_time)
-#summary(tracking_data$datetime)
-
-class(tracking_data$datetime)
+nrow(dive_with_loc)
 
 ```
 
@@ -394,43 +361,42 @@ acc_data <- acc_data %>%
 
 head(acc_data)
 
+nrow(acc_data)
+
 ```
 
 ### Time-based features
 
 ```{r}
 
-# 1. Make a copy of your data
-data1 <- data
+#Not completely sure which dataframe to use here. 
+
+#Tracking data time-based features
 
 # 2. Extract hour
-data1 <- data1 %>%
+tracking_data <- tracking_data %>%
   mutate(hour = hour(datetime))
-head(data1)
 
 # 3. Extract day of year
-data1 <- data1 %>%
+tracking_data <- tracking_data %>%
   mutate(day_of_year = yday(datetime))
-head(data1)
 
 # 4. Circadian features
-data1 <- data1 %>%
+tracking_data <- tracking_data %>%
   mutate(
     hour_sin = sin(2 * pi * hour / 24),
     hour_cos = cos(2 * pi * hour / 24)
   )
-head(data1)
 
 # 5. Seasonal features
-data1 <- data1 %>%
+tracking_data <- tracking_data %>%
   mutate(
     day_sin = sin(2 * pi * day_of_year / 365),
     day_cos = cos(2 * pi * day_of_year / 365)
   )
-head(data1)
 
 # 6. Time of day categories
-data1 <- data1 %>%
+tracking_data <- tracking_data %>%
   mutate(
     time_period = case_when(
       hour >= 6 & hour < 12 ~ "morning",
@@ -439,104 +405,320 @@ data1 <- data1 %>%
       TRUE ~ "night"
     )
   )
-head(data1)
+head(tracking_data)
+
+#Accelerometer data time-based features
+
+# 2. Extract hour
+acc_data <- acc_data %>%
+  mutate(hour = hour(datetime))
+
+# 3. Extract day of year
+acc_data <- acc_data %>%
+  mutate(day_of_year = yday(datetime))
+
+# 4. Circadian features
+acc_data <- acc_data %>%
+  mutate(
+    hour_sin = sin(2 * pi * hour / 24),
+    hour_cos = cos(2 * pi * hour / 24)
+  )
+
+# 5. Seasonal features
+acc_data <- acc_data %>%
+  mutate(
+    day_sin = sin(2 * pi * day_of_year / 365),
+    day_cos = cos(2 * pi * day_of_year / 365)
+  )
+
+# 6. Time of day categories
+acc_data <- acc_data %>%
+  mutate(
+    time_period = case_when(
+      hour >= 6 & hour < 12 ~ "morning",
+      hour >= 12 & hour < 18 ~ "afternoon", 
+      hour >= 18 & hour < 24 ~ "evening",
+      TRUE ~ "night"
+    )
+  )
+head(acc_data)
+
+#Behavioural time-based features 
+
+# 2. Extract hour
+labels <- labels %>%
+  mutate(hour = hour(datetime))
+
+# 3. Extract day of year
+labels <- labels %>%
+  mutate(day_of_year = yday(datetime))
+
+# 4. Circadian features
+labels <- labels %>%
+  mutate(
+    hour_sin = sin(2 * pi * hour / 24),
+    hour_cos = cos(2 * pi * hour / 24)
+  )
+
+# 5. Seasonal features
+labels <- labels %>%
+  mutate(
+    day_sin = sin(2 * pi * day_of_year / 365),
+    day_cos = cos(2 * pi * day_of_year / 365)
+  )
+
+# 6. Time of day categories
+labels <- labels %>%
+  mutate(
+    time_period = case_when(
+      hour >= 6 & hour < 12 ~ "morning",
+      hour >= 12 & hour < 18 ~ "afternoon", 
+      hour >= 18 & hour < 24 ~ "evening",
+      TRUE ~ "night"
+    )
+  )
+head(labels)
+
+
+
+#Dive data foraging labels 
+
+# 2. Extract hour
+dive_with_loc <- dive_with_loc %>%
+  mutate(hour = hour(datetime))
+
+# 3. Extract day of year
+dive_with_loc <- dive_with_loc %>%
+  mutate(day_of_year = yday(datetime))
+
+# 4. Circadian features
+dive_with_loc <- dive_with_loc %>%
+  mutate(
+    hour_sin = sin(2 * pi * hour / 24),
+    hour_cos = cos(2 * pi * hour / 24)
+  )
+
+# 5. Seasonal features
+dive_with_loc <- dive_with_loc %>%
+  mutate(
+    day_sin = sin(2 * pi * day_of_year / 365),
+    day_cos = cos(2 * pi * day_of_year / 365)
+  )
+
+# 6. Time of day categories
+dive_with_loc <- dive_with_loc %>%
+  mutate(
+    time_period = case_when(
+      hour >= 6 & hour < 12 ~ "morning",
+      hour >= 12 & hour < 18 ~ "afternoon", 
+      hour >= 18 & hour < 24 ~ "evening",
+      TRUE ~ "night"
+    )
+  )
+head(dive_with_loc)
+
 ```
 
 ### Foraging labels
 
 ```{r}
 
-# 1. Make a copy of tracking_data for modification
-tracking_labeled <- tracking_data
+# Convert to data.table
+dive_dt <- as.data.table(dive_data)
+labels_dt <- as.data.table(labels)
 
-# 2. Check how many rows you have
-nrow(tracking_labeled)
+# Ensure datetime columns are POSIXct
+dive_dt[, mid_time := dive_start + seconds(duration_s / 2)]
+labels_dt[, label_time := as.POSIXct(datetime_start, tz = "UTC")]
 
-# 3. Add foraging label by row
-tracking_labeled <- tracking_labeled %>%
-  rowwise() %>%
-  mutate(
-    foraging = any(sapply(1:nrow(video_labels), function(i) {
-      label <- video_labels[i, ]
-      label$individual_id == individual_id &
-        datetime >= label$datetime_start &
-        datetime <= label$datetime_end &
-        label$behavior == "foraging"
-    }))
-  )
-head(tracking_labeled)
+# Create ±30s intervals around dive mid_time
+dive_dt[, `:=`(start_window = mid_time - 30, end_window = mid_time + 30)]
 
-# 4. Ungroup to return a regular dataframe
-tracking_labeled <- tracking_labeled %>% ungroup()
-head(tracking_labeled)
+# Set keys for rolling join
+setkey(dive_dt, start_window)
+setkey(labels_dt, label_time)
+
+# Perform rolling join to get closest label per dive
+dive_with_labels <- labels_dt[dive_dt, roll = "nearest"]
+
+# Compute actual time difference
+dive_with_labels[, time_diff := abs(difftime(mid_time, label_time, units = "secs"))]
+
+# Keep only matches within ±30s
+dive_with_labels <- dive_with_labels[time_diff <= 30 | is.na(time_diff)]
+
+# Optional: select relevant columns
+dive_with_labels <- dive_with_labels[, .(
+  dive_activity.postdive.id,
+  dive_start,
+  dive_end,
+  duration_s,
+  max_depth,
+  mid_time,
+  behaviour,
+  category,
+  time_diff
+)]
+
+# Inspect
+nrow(dive_with_labels)
+head(dive_with_labels)
+
+#Less than a hundred foraging behaviours associated. Mostly probing.
+
 ```
 
 ## Data integration and preparation
 
-### Integrate all data sources
+### Integrate accy with dive and tracking data 
 
 ```{r}
-# 1. Load data
-tracking <- load_tracking_data(tracking_file)
-head(tracking)
 
-acc_data <- load_accelerometry_data(acc_file)
-head(acc_data)
+# ---------- 0. Assume these exist in your environment ----------
+# dive_with_tracking : result of matching dive -> tracking (may or may not contain mid_time)
+# acc_dt             : accelerometer table with column 'datetime' and acc variables (odba,pitch,roll,...)
 
-video_labels <- load_foraging_labels(labels_file)
-head(video_labels)
+# ---------- 1. Ensure acc_dt datetime is POSIXct and keyed ----------
+acc_dt[, datetime := as.POSIXct(datetime, tz = "UTC")]
+setkey(acc_dt, datetime)
+acc_dt
 
-# 2. Calculate features for tracking
-tracking_features <- tracking %>%
-  calculate_movement_features()
-head(tracking_features)
+# ---------- 2. Ensure dive_with_tracking has a mid_time column ----------
+# If mid_time was moved to i.mid_time by a previous join, rename it.
+if ("i.mid_time" %in% names(dive_with_tracking)) {
+  setnames(dive_with_tracking, "i.mid_time", "mid_time", skip_absent = TRUE)
+}
+dive_with_tracking
 
-tracking_features <- tracking_features %>%
-  extract_temporal_features()
-head(tracking_features)
+# If still missing, try to compute mid_time from available columns
+if (!("mid_time" %in% names(dive_with_tracking))) {
+  if (all(c("dive_start", "duration_s") %in% names(dive_with_tracking))) {
+    # duration_s is numeric seconds
+    dive_with_tracking[, mid_time := as.POSIXct(dive_start, tz = "UTC") + duration_s/2]
+  } else if (all(c("dive_start", "dive_end") %in% names(dive_with_tracking))) {
+    # compute midpoint between start and end
+    dive_with_tracking[, mid_time := as.POSIXct(dive_start, tz = "UTC") + 
+                                        (as.numeric(difftime(dive_end, dive_start, units = "secs")) / 2)]
+    dive_with_tracking[, mid_time := as.POSIXct(mid_time, origin="1970-01-01", tz="UTC")]
+  } else {
+    stop("Cannot find or compute 'mid_time' in dive_with_tracking. Required columns missing: ",
+         paste(names(dive_with_tracking), collapse = ", "), 
+         "\nProvide dive_start + duration_s OR dive_start + dive_end.")
+  }
+}
+dive_with_tracking
 
-# 3. Calculate features for accelerometry
-acc_features <- calculate_acc_features(acc_data)
-head(acc_features)
+# Confirm mid_time is POSIXct
+dive_with_tracking[, mid_time := as.POSIXct(mid_time, tz = "UTC")]
 
-# 4. Merge tracking and accelerometry data
-combined_data <- tracking_features %>%
-  left_join(acc_features, by = c("individual_id", "datetime"))
-head(combined_data)
+# ---------- 3. Use index-based nearest lookup (robust alternative to acc_dt[., on=...] ) ----------
+# This avoids the on=.(datetime = mid_time) column-name lookup issue by using direct vector lookup.
+# 'which=TRUE' returns indices of acc_dt rows closest to each mid_time (NA if no acc rows).
+nearest_idx <- acc_dt[.(dive_with_tracking$mid_time), on = "datetime", roll = "nearest", which = TRUE]
+nearest_idx
 
-# 5. Add foraging labels
-final_data <- create_foraging_labels(combined_data, video_labels)
-head(final_data)
+# ---------- 4. Extract accelerometer columns and prefix them to avoid name clashes ----------
+acc_cols <- setdiff(names(acc_dt), "datetime")  # e.g., odba, pitch, roll,...
+acc_prefixed <- paste0("acc_", acc_cols)
+acc_cols
+acc_prefixed
 
-# 6. Remove rows with missing critical features
-final_data <- final_data %>%
-  filter(!is.na(speed), !is.na(odba_mean), !is.na(dive_depth))
-head(final_data)
+
+# If no matches were found (all NA), create an NA table of correct size
+if (all(is.na(nearest_idx))) {
+  acc_sub <- as.data.table(lapply(acc_cols, function(x) rep(NA, nrow(dive_with_tracking))))
+  setnames(acc_sub, acc_cols)
+} else {
+  # acc_dt[nearest_idx] will return the rows (NA rows for NA indices are handled)
+  acc_sub <- acc_dt[nearest_idx, ..acc_cols]
+}
+acc_sub
+
+# Prefix acc columns to avoid duplicates with dive columns
+setnames(acc_sub, acc_cols, acc_prefixed)
+
+# ---------- 5. Combine dive_with_tracking and acc_sub ----------
+dive_with_acc <- cbind(dive_with_tracking, acc_sub)
+
+# ---------- 6. (Optional) Add the matched accelerometer timestamp for reference ----------
+# acc_dt[nearest_idx, datetime] gives the matching acc timestamps (NA for unmatched)
+dive_with_acc[, acc_matched_time := acc_dt[nearest_idx, datetime]]
+
+# ---------- 7. Quick checks ----------
+# check that mid_time is present and acc columns appended
+
+names(dive_with_acc)
+head(dive_with_acc)
+
+integrated_data <- dive_with_acc
+names(integrated_data)
+
 ```
+
+Integrate behaviour to dive, tracking and accy data
 
 ## Machine Learning models
 
 ### Prepare data
 
 ```{r}
+#this needs a bit of thought
+#do we add the mag data? 
+#integrated_data$max_depth
+#integrated_data$acc_depth #0.5m off
+
 # Function to prepare data for ML
-prepare_ml_data <- function(integrated_data) {
-  # Select features for modeling
-  feature_cols <- c("speed", "turn_angle", "dive_depth", "sinuosity",
-                    "odba_mean", "odba_sd", "odba_max", 
-                    "acc_var_x", "acc_var_y", "acc_var_z",
-                    "pitch", "roll", "activity_count",
-                    "hour_sin", "hour_cos", "day_sin", "day_cos")
-  
-  ml_data <- integrated_data %>%
-    select(all_of(feature_cols), foraging, individual_id) %>%
-    na.omit()
-  
-  # Convert foraging to factor
-  ml_data$foraging <- as.factor(ml_data$foraging)
-  
-  return(ml_data)
+# -----------------------------
+# 1. Define feature columns
+# -----------------------------
+feature_cols <- c(
+  "bearing", "speed", "turn_angle", "straight_distance", "path_distance", "sinuosity",
+  "acc_acc_x", "acc_acc_y", "acc_acc_z",
+  "acc_odba_mean", "acc_odba_sd", "acc_odba_max",
+  "acc_acc_var_x", "acc_acc_var_y", "acc_acc_var_z",
+  "acc_pitch", "acc_roll", "acc_activity_count",
+  "acc_hour_sin", "acc_hour_cos", "acc_day_sin", "acc_day_cos"
+)
+
+# -----------------------------
+# 2. Check that all feature columns exist
+# -----------------------------
+missing_cols <- setdiff(feature_cols, names(integrated_data))
+if (length(missing_cols) > 0) {
+  stop(paste("Missing columns in integrated_data:", paste(missing_cols, collapse = ", ")))
 }
+missing_cols #0
+
+# -----------------------------
+# 3. Select features + target + ID
+# -----------------------------
+ml_data <- dplyr::select(
+  integrated_data,
+  dplyr::all_of(feature_cols),
+  foraging,
+  individual_id
+)
+
+# -----------------------------
+# 4. Remove rows with missing values
+# -----------------------------
+ml_data <- ml_data %>%
+  na.omit()
+
+# -----------------------------
+# 5. Convert target variable to factor
+# -----------------------------
+if (!is.factor(ml_data$foraging)) {
+  ml_data$foraging <- as.factor(ml_data$foraging)
+}
+
+# -----------------------------
+# 6. Return prepared data
+# -----------------------------
+ml_data
+
+
+
 ```
 
 ### Train Random Forest Model
